@@ -62,19 +62,58 @@
     group: "{{ geth_group }}"
   become: true
 
-- name: install | Create directories
+- name: install | Create directories  # noqa: risky-file-permissions (keep existing modes)
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
     owner: "{{ geth_user }}"
     group: "{{ geth_group }}"
-    recurse: true
   loop:
     - "{{ geth_base_dir }}"
     - "{{ geth_install_dir }}"
     - "{{ geth_config_dir }}"
     - "{{ geth_log_dir }}"
     - "{{ geth_data_dir }}"
+  become: true
+  register: geth_dirs
+
+# The geth user and group have fixed IDs (geth_uid, geth_gid), so these directories stay correctly owned. They are
+# only re-owned when a file isn't, e.g. a data volume restored from a snapshot taken before the IDs were fixed. A
+# recursive chown on every run walks the live database and fails when the client deletes a file mid-walk.
+- name: install | Find files not owned by the geth user
+  ansible.builtin.command:
+    argv:
+      - find
+      - "{{ item }}"
+      - (
+      - "!"
+      - -uid
+      - "{{ geth_uid }}"
+      - -o
+      - "!"
+      - -gid
+      - "{{ geth_gid }}"
+      - )
+      - -print
+      - -quit
+  loop: "{{ geth_dirs.results | map(attribute='item') | list }}"
+  register: geth_misowned
+  changed_when: false
+  # 1: a file was deleted while find was walking the directory
+  failed_when: geth_misowned.rc not in [0, 1]
+  become: true
+
+- name: install | Fix ownership of directories with files not owned by the geth user
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    state: directory
+    owner: "{{ geth_user }}"
+    group: "{{ geth_group }}"
+    recurse: true
+  loop: "{{ geth_misowned.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.stdout | length > 0
   become: true
 
 - name: install | Setup logrotate
